@@ -1,0 +1,123 @@
+PF-module: permafrost extension for SWAT+
+=========================================
+
+Copyright (C) 2026 Abhishek Bamby Alphonse
+Institute of Geophysics, Polish Academy of Sciences, Warsaw, Poland
+Contact: balphonse@igf.edu.pl
+
+The PF-module couples a one-dimensional enthalpy-based ground heat model
+with the soil water balance of SWAT+ at the scale of Hydrological Response
+Units. It is built into SWAT+ through a compile-time option, so the same
+source code builds both the coupled model and standard SWAT+.
+
+
+License
+-------
+
+The PF-module is a modified version of SWAT+ (revision 61), which is
+distributed under the GNU Lesser General Public License, version 2.1.
+As a work based on SWAT+, the PF-module, including both its new source
+files and its modifications to SWAT+ source files, is distributed under
+the same license:
+
+    This library is free software; you can redistribute it and/or
+    modify it under the terms of the GNU Lesser General Public
+    License as published by the Free Software Foundation; either
+    version 2.1 of the License, or (at your option) any later version.
+
+    This library is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+    Lesser General Public License for more details.
+
+    You should have received a copy of the GNU Lesser General Public
+    License along with this library (file LICENSE); if not, write to
+    the Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
+    Boston, MA  02110-1301  USA
+
+The full license text is in the file LICENSE.
+
+SWAT+ is developed by the SWAT+ development team. Copyright in the
+original SWAT+ source code remains with its authors.
+
+
+Contents and modifications
+--------------------------
+
+As required by Section 2(b) of the license, the files below are marked
+as new or changed, with the date of the change. Each changed file also
+carries a notice at its top describing the change.
+
+New files (written for the PF-module):
+
+    permafrost_parms.f90    Parameters, physical constants and state arrays
+                            of the PF-module (layer temperatures, ice store,
+                            thaw depth).
+    permafrost_heat.f90     Enthalpy heat solver with phase change, soil-
+                            freezing characteristic, thermal properties,
+                            boundary conditions, thaw depth and active-layer
+                            thickness, liquid-ice partition of soil water,
+                            write-back of soil temperatures to SWAT+.
+    permafrost_output.f90   Daily output file of the PF-module.
+    pf_parms_read.f90       Reads the per-HRU input file pf-parms.pf.
+
+SWAT+ revision 61 files modified by the PF-module (date of last change):
+
+    hru_control.f90       2026-12-02  Calls the PF-module each day for
+                                      permafrost HRUs after snowmelt (heat
+                                      solver, thaw depth, soil-temperature
+                                      write-back, liquid-ice partition, daily
+                                      output); passes the solved temperature
+                                      of layer 2 to the frozen-soil curve-
+                                      number rule and restores it afterwards.
+    swr_percmain.f90      2026-12-02  Temperature-dependent hydraulic
+                                      conductivity for percolation and
+                                      lateral flow; lateral flow only from
+                                      layers at or above 0 C; freezing,
+                                      storage and perching of water entering
+                                      frozen layers; no inflow to perennially
+                                      frozen layers; aquifer recharge at the
+                                      permafrost table; seepage through
+                                      near-impermeable layers.
+    swr_satexcess.f90     2026-12-02  Saturation excess enters seasonally
+                                      frozen layers only into their air-filled
+                                      pores and never enters perennially
+                                      frozen layers.
+    rls_routesoil.f90     2026-12-02  Lateral inflow from upslope units is
+                                      distributed only over thawed and
+                                      seasonally frozen layers.
+    main.f90              2026-12-02  Initialises the PF-module after the
+                                      calibration file is applied; version
+                                      string.
+    cal_parmchg_read.f90  2026-11-25  Object type "pf" for PF-module
+                                      parameters in calibration.cal; unknown
+                                      parameters are skipped with a warning;
+                                      end-of-file checks.
+    stmp_solt.f90         2026-11-22  Keeps the previous day's surface
+                                      temperature of permafrost HRUs, which
+                                      the heat solver uses as its start value.
+    cal_parm_select.f90   2026-07-27  PF-module parameters in calibration.cal,
+                                      with physical bounds.
+    hru_module.f90        2026-07-27  Permafrost flag added to the HRU type.
+    proc_hru.f90          2026-06-27  Calls the reader of pf-parms.pf.
+
+All modifications to SWAT+ files are enclosed in the PF-module
+compile-time option. With the option switched off, the source builds
+standard SWAT+ revision 61 unchanged.
+
+
+Version
+-------
+
+PF-module version 6.0.11b (December 2026).
+
+
+Citation
+--------
+
+If you use the PF-module, please cite:
+
+    Alphonse, A. B., Osuch, M., Senbeta, T. B., & Hanselmann, N. (2026).
+    Incorporating a Permafrost Module (PF-module) into SWAT+ for
+    Catchment-Scale Hydrological Modelling in Cold Regions.
+    Environmental Modelling & Software (submitted).

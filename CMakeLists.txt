@@ -1,20 +1,57 @@
 # ==============================================================================
-# SWAT+ CMakeLists.txt — with permafrost extension (swatplus_pf)
+# SWAT+ CMakeLists.txt  with permafrost extension (PF-module v6.0)
 #
 # Executables produced:
-#   swatplus_default   vanilla SWAT+, unchanged flags, no permafrost files
-#   swatplus_pf        permafrost-enabled, performance-optimised Release flags
+#   swatplus_default   vanilla SWAT+, upstream flags, no permafrost files
+#   swatplus_pf        permafrost-enabled (PERMAFROST defined), optimised Release
 #
-# Build:
+# Source layout expected:
+#   src/        vanilla SWAT+ sources + permafrost_parms.f90, permafrost_heat.f90,
+#               permafrost_output.f90, pf_parms_read.f90
+#   patched/    PF versions of hru_module, proc_hru, hru_control, stmp_solt,
+#               swr_percmain, main, cal_parmchg_read, cal_parm_select,
+#               aqu_1d_control
+#
+# Build (Linux / macOS / MSYS2 shell on Windows):
 #   cmake -B build -DCMAKE_BUILD_TYPE=Release
-#   cmake --build build --target swatplus_pf -j$(nproc)
+#   cmake --build build --target swatplus_pf --parallel
 #
-# Permafrost-only rebuild after source changes:
-#   cmake --build build --target swatplus_pf -j$(nproc)
+# Build (Windows cmd, Intel oneAPI ifx, after setvars.bat):
+#   cmake -B build -G Ninja -DCMAKE_Fortran_COMPILER=ifx -DCMAKE_BUILD_TYPE=Release
+#   cmake --build build --target swatplus_pf --parallel
 #
 # Debug build:
 #   cmake -B build_dbg -DCMAKE_BUILD_TYPE=Debug
-#   cmake --build build_dbg --target swatplus_pf -j$(nproc)
+#   cmake --build build_dbg --target swatplus_pf --parallel
+#
+# Options:
+#   -DPF_NATIVE=OFF   do not tune for the build machine's CPU (-march=native /
+#                     /QxHost). Use OFF when the .exe will run on other PCs or
+#                     cluster nodes with a different CPU.
+#   -DPF_LTO=ON       enable link-time optimisation (needs gcc-ar; fails with Strawberry ar).
+#
+# v6.0 changes relative to the previous version of this file
+#   1. No -ffast-math. It implies -ffinite-math-only, which removes the NaN
+#      guards of the v6.0 Newton solver (ieee_is_nan always returns .false.).
+#      Intel builds use -fp-model precise for the same reason.
+#   2. PERMAFROST is a compile DEFINITION of swatplus_pf in every
+#      configuration (target_compile_definitions). CMake's Fortran dependency
+#      scanner evaluates #ifdef with compile definitions, so USE statements
+#      inside #ifdef PERMAFROST are seen and the build order is correct with
+#      any -j in one pass. This replaces the staged pf_parms_lib / pf_hru_lib /
+#      pf_physics_obj workaround. (The old PF_DEFINE variable was set but never
+#      used, so a Release build with empty pf_flags had no permafrost code.)
+#   3. Each executable has its own module directory. Previously both targets
+#      wrote .mod files to build/, so the patched hru_module.mod could overwrite
+#      the vanilla one (and vice versa) during incremental rebuilds, producing
+#      objects compiled against the wrong derived-type layout.
+#   4. Windows + gfortran (MSYS2/MinGW-w64) gets the upstream dialect flags and
+#      a static link, so the .exe runs outside the MSYS2 shell without
+#      libgfortran DLLs.
+#   5. /ftz (not a Windows option) replaced by /Qftz.
+#   6. The old GNU "cancel" flags -fno-check and -ffpe-trap=none are not valid
+#      gfortran options (Release swatplus_pf could not compile). Run-time
+#      checks are now added per target instead (fchecks).
 # ==============================================================================
 
 if("${CMAKE_SOURCE_DIR}" STREQUAL "${CMAKE_BINARY_DIR}" OR
@@ -24,27 +61,30 @@ endif()
 
 cmake_minimum_required(VERSION 3.22)
 
-cmake_host_system_information(RESULT os_id      QUERY DISTRIB_ID)
-cmake_host_system_information(RESULT os_version QUERY DISTRIB_RELEASE)
-cmake_host_system_information(RESULT os_like    QUERY DISTRIB_ID_LIKE)
+cmake_host_system_information(RESULT os_id       QUERY DISTRIB_ID)
+cmake_host_system_information(RESULT os_version  QUERY DISTRIB_RELEASE)
+cmake_host_system_information(RESULT os_like     QUERY DISTRIB_ID_LIKE)
 cmake_host_system_information(RESULT pretty_name QUERY DISTRIB_PRETTY_NAME)
 
 project(swatplus VERSION 0.2 LANGUAGES Fortran)
 
-# All .mod files written to and read from build/
-set(CMAKE_Fortran_MODULE_DIRECTORY ${CMAKE_BINARY_DIR})
-
 include(CTest)
+
+option(PF_NATIVE "Tune swatplus_pf for the CPU of the build machine" ON)
+option(PF_LTO    "Link-time optimisation for swatplus_pf (Release; needs an LTO-capable ar, off by default)"  OFF)
 
 # -- Git tag ------------------------------------------------------------------
 if(NOT TAG)
-    find_package(Git REQUIRED)
-    execute_process(
-        COMMAND ${GIT_EXECUTABLE} describe --tags
-        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-        OUTPUT_VARIABLE TAG
-        OUTPUT_STRIP_TRAILING_WHITESPACE
-    )
+    find_package(Git QUIET)
+    if(GIT_FOUND)
+        execute_process(
+            COMMAND ${GIT_EXECUTABLE} describe --tags
+            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+            OUTPUT_VARIABLE TAG
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET
+        )
+    endif()
     if(TAG STREQUAL "")
         set(TAG "unknown")
     endif()
@@ -53,49 +93,47 @@ endif()
 # ==============================================================================
 # Compiler flag sets
 #
-# fdialect   language/safety flags applied to EVERY target via CMAKE_Fortran_FLAGS
+# fdialect   language flags applied to EVERY target (CMAKE_Fortran_FLAGS)
+# fchecks    GNU only: upstream run-time checks (-fcheck=all, -ffpe-trap, ...).
+#            Always applied to swatplus_default (identical to upstream flags).
+#            Applied to swatplus_pf in Debug/other configurations, NOT in
+#            Release. They are added per target instead of being "cancelled",
+#            because gfortran has no -fno-check / -ffpe-trap=none options.
+#            IEEE semantics are kept in Release (no -ffast-math): a NaN from a
+#            failed Newton step is detected by ieee_is_nan and substepped.
 # fdebug     extra warnings, Debug builds only
-# frelease   optimisation flags for the DEFAULT executable (conservative, -O2)
-#
-# pf_cancel  GNU-only: flags that cancel the safety options in fdialect that
-#            conflict with -ffast-math.  GFortran respects last flag on command
-#            line, so appending these after fdialect disables them:
-#              -fno-check          cancels -fcheck=all
-#              -ffpe-trap=none     cancels -ffpe-trap=invalid,zero,overflow,underflow
-#              -fno-signaling-nans cancels -fsignaling-nans
-#              -fno-rounding-math  cancels -frounding-math
-#            -ffast-math then also cancels -fno-unsafe-math-optimizations.
-#            Safe for swatplus_pf because all sqrt/exp inputs are physically
-#            bounded and no NaN-sentinel values are used.
-#
-# pf_flags   performance flags added to swatplus_pf Release builds only.
-#            NOT applied to swatplus_default.
+# frelease   optimisation for swatplus_default
+# pf_opt     optimisation for swatplus_pf Release
+# pf_native  CPU tuning, added when PF_NATIVE=ON
 # ==============================================================================
 
+set(pf_native "")
+set(fchecks   "")
 if(UNIX)
     if(CMAKE_Fortran_COMPILER_ID STREQUAL Intel)
         set(fdialect  "-fpp -free -fpe0 -traceback -diag-disable=10448")
         set(fdebug    "-warn all")
         set(frelease  "-O2")
         set(FFC       "ifo")
-        set(pf_cancel "")
-        set(pf_flags  "-O3 -xHost -unroll -ftz -DPERMAFROST")
+        set(pf_opt    "-O3 -unroll -fp-model precise -ftz")
+        set(pf_native "-xHost")
         link_libraries("-static")
     elseif(CMAKE_Fortran_COMPILER_ID STREQUAL IntelLLVM)
         set(fdialect  "-fpp -free -fpe0 -traceback")
         set(fdebug    "-warn all -O0")
         set(frelease  "-O2")
         set(FFC       "ifx")
-        set(pf_cancel "")
-        set(pf_flags  "-O3 -xHost -unroll -ftz -DPERMAFROST")
+        set(pf_opt    "-O3 -unroll -fp-model precise -ftz")
+        set(pf_native "-xHost")
         link_libraries("-static")
     elseif(CMAKE_Fortran_COMPILER_ID MATCHES GNU)
-        set(fdialect  "-cpp -fcheck=all -ffpe-trap=invalid,zero,overflow,underflow -fimplicit-none -ffree-line-length-none -fbacktrace -finit-local-zero -fno-unsafe-math-optimizations -frounding-math -fsignaling-nans")
+        set(fdialect  "-cpp -fimplicit-none -ffree-line-length-none -fbacktrace -finit-local-zero -fno-unsafe-math-optimizations")
+        set(fchecks   "-fcheck=all -ffpe-trap=invalid,zero,overflow,underflow -frounding-math -fsignaling-nans")
         set(fdebug    "-Wall")
         set(frelease  "-O2")
         set(FFC       "gnu")
-        set(pf_cancel "-fno-check -ffpe-trap=none -fno-signaling-nans -fno-rounding-math")
-        set(pf_flags  "-O3 -march=native -funroll-loops -ffast-math -flto -DPERMAFROST")
+        set(pf_opt    "-O3 -funroll-loops")
+        set(pf_native "-march=native")
         if(NOT APPLE)
             if(NOT ("${os_id}" STREQUAL "Arch" OR
                     "${os_like}" MATCHES ".*arch.*" OR
@@ -110,61 +148,41 @@ elseif(WIN32)
         set(fdebug    "/warn:all")
         set(frelease  "/O2")
         set(FFC       "ifo")
-        set(pf_cancel "")
-        set(pf_flags  "/O3 /QxHost /Qunroll /ftz /DPERMAFROST")
+        set(pf_opt    "/O3 /Qunroll /fp:precise /Qftz")
+        set(pf_native "/QxHost")
         link_libraries("-static")
     elseif(CMAKE_Fortran_COMPILER_ID STREQUAL IntelLLVM)
         set(fdialect  "/fpp /free /fpe0 /traceback")
         set(fdebug    "/warn:all")
         set(frelease  "/O2")
         set(FFC       "ifx")
-        set(pf_cancel "")
-        set(pf_flags  "/O3 /QxHost /Qunroll /ftz /DPERMAFROST")
+        set(pf_opt    "/O3 /Qunroll /fp:precise /Qftz")
+        set(pf_native "/QxHost")
     elseif(CMAKE_Fortran_COMPILER_ID MATCHES GNU)
-        # Windows GNU dialect has no -fcheck=all or -ffpe-trap so no conflicts
-        set(fdialect  "-cpp -ffree-line-length-none -fbacktrace -finit-local-zero")
+        # MinGW-w64 gfortran supports the full upstream dialect
+        set(fdialect  "-cpp -fimplicit-none -ffree-line-length-none -fbacktrace -finit-local-zero -fno-unsafe-math-optimizations")
+        set(fchecks   "-fcheck=all -ffpe-trap=invalid,zero,overflow,underflow -frounding-math -fsignaling-nans")
         set(fdebug    "-Wall")
         set(frelease  "-O2")
         set(FFC       "gnu")
-        set(pf_cancel "")
-        set(pf_flags  "-O3 -march=native -funroll-loops -ffast-math -DPERMAFROST")
-        
+        set(pf_opt    "-O3 -funroll-loops")
+        set(pf_native "-march=native")
+        link_libraries("-static")
     endif()
 endif()
 
-# Convert space-separated flag strings into proper CMake lists.
-# This is critical: target_compile_options needs a LIST (semicolon-separated
-# items), not a single space-separated string.  If a string is passed inside
-# a generator expression CMake treats the whole string as one token and the
-# compiler sees it as a filename rather than individual flags.
-# separate_arguments(... UNIX_COMMAND) splits on spaces and handles quoting.
-separate_arguments(pf_cancel_list    UNIX_COMMAND "${pf_cancel}")
-separate_arguments(pf_flags_list     UNIX_COMMAND "${pf_flags}")
-set(pf_release_compile_flags ${pf_cancel_list} ${pf_flags_list})
-
-# ==============================================================================
-# CRITICAL: -DPERMAFROST must be defined for ALL permafrost targets in EVERY
-# configuration (Release, Debug, RelWithDebInfo, or none).  Previously the
-# define was attached only on the non-Release branch and was expected to ride
-# inside ${pf_release_compile_flags} on Release.  That coupling is fragile: if
-# the compiler-detection if/elseif above does not match (e.g. an unexpected
-# CMAKE_Fortran_COMPILER_ID on Windows), pf_flags is empty, the define vanishes
-# on Release, and the ENTIRE permafrost module (#ifdef PERMAFROST) is silently
-# compiled out — the build still succeeds but swatplus_pf contains no permafrost
-# code.  Defining it unconditionally here removes that failure mode for good.
-set(PF_DEFINE -DPERMAFROST)
-
-# Hard guard: if no compiler branch populated pf_flags, the optimisation flags
-# (and historically the define) would be empty.  Fail loudly rather than
-# silently producing a permafrost-less binary.
-if(pf_flags STREQUAL "")
+if(NOT DEFINED FFC)
     message(WARNING
-        "pf_flags is EMPTY — compiler '${CMAKE_Fortran_COMPILER_ID}' did not "
-        "match any optimisation branch.  swatplus_pf will still get "
-        "-DPERMAFROST (via PF_DEFINE) but NOT the -O3/native optimisation "
-        "flags.  Check the compiler-detection block if you expected an "
-        "optimised build.")
+        "Compiler '${CMAKE_Fortran_COMPILER_ID}' not recognised: no dialect or "
+        "optimisation flags set. swatplus_pf still gets PERMAFROST defined.")
+    set(FFC "unknown")
 endif()
+
+set(pf_rel "${pf_opt}")
+if(PF_NATIVE)
+    set(pf_rel "${pf_rel} ${pf_native}")
+endif()
+separate_arguments(pf_release_compile_flags UNIX_COMMAND "${pf_rel}")
 
 get_property(CURRENT_LINK_LIBS DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY LINK_LIBRARIES)
 
@@ -180,16 +198,7 @@ else()
     set(AR "unknown")
 endif()
 
-if(CMAKE_BUILD_TYPE STREQUAL "Release")
-    set(TY "-Rel")
-elseif(CMAKE_BUILD_TYPE STREQUAL "Debug")
-    set(TY "-Dbg")
-else()
-    set(TY "")
-endif()
-
 set(SWAT_VERSION ${TAG})
-set(SWATPLUS_EXE "swatplus_default")
 set(CMAKE_VERBOSE_MAKEFILE FALSE)
 
 set(CMAKE_Fortran_FLAGS         "${CMAKE_Fortran_FLAGS} ${fdialect}")
@@ -224,163 +233,64 @@ if(EXISTS "${PROJECT_SOURCE_DIR}/ford.md.in")
 endif()
 
 # ==============================================================================
-# DEFAULT executable — pure vanilla SWAT+
-# All permafrost source files excluded; flags and behaviour unchanged.
+# DEFAULT executable: vanilla SWAT+
 # ==============================================================================
-file(GLOB sources_default src/*.f90)
+file(GLOB sources_default ${PROJECT_SOURCE_DIR}/src/*.f90)
 list(FILTER sources_default EXCLUDE REGEX ".*/permafrost_.*\\.f90$")
 list(FILTER sources_default EXCLUDE REGEX ".*/pf_.*\\.f90$")
 
 add_executable(swatplus_default ${sources_default})
+separate_arguments(fchecks_list UNIX_COMMAND "${fchecks}")
+# v6.0.11b: run-time checks and FP traps only in non-Release builds, as for
+# swatplus_pf. With -ffpe-trap=...underflow the default exe stopped on harmless
+# underflows (exp(-surlag/tconc) in cal_parm_select, wq_semianalyt).
+target_compile_options(swatplus_default PRIVATE $<$<NOT:$<CONFIG:Release>>:${fchecks_list}>)
+set_target_properties(swatplus_default PROPERTIES
+    Fortran_MODULE_DIRECTORY ${CMAKE_BINARY_DIR}/mod_default)
 
 # ==============================================================================
-# PERMAFROST executable — swatplus_pf
-#
-# Two-stage static lib compilation + OBJECT_DEPENDS for intra-target ordering:
-#
-#   Stage 1   pf_parms_lib   permafrost_parms.f90
-#                            -> permafrost_parms_module.mod
-#                            No SWAT+ .mod deps -> safe as standalone static lib
-#
-#   Stage 2   pf_hru_lib     patched/hru_module.f90
-#                            -> hru_module.mod  (with pf_flag field)
-#                            Only needs permafrost_parms_module.mod -> safe
-#
-#   Stage 3   swatplus_pf    all sources in one target:
-#                              src/*.f90 (vanilla, filtered)
-#                              src/pf_parms_read.f90
-#                              src/permafrost_heat.f90
-#                              src/permafrost_output.f90
-#                              patched/*.f90
-#
-#             pf_parms_read / permafrost_heat / permafrost_output CANNOT be in
-#             a separate static lib because they USE vanilla SWAT+ modules
-#             (maximum_data_module, hydrograph_module, soil_module, ...) whose
-#             .mod files only exist within this target's build context.
-#
-#             Intra-target order is enforced via OBJECT_DEPENDS: each patched
-#             source that USEs a pf .mod declares that .mod file as a file-level
-#             dependency, so the build system waits for the producer to finish
-#             before starting the consumer, even with parallel -j builds.
+# PERMAFROST executable: swatplus_pf (single target, own module directory)
 # ==============================================================================
+set(pf_patched
+    hru_module proc_hru hru_control stmp_solt swr_percmain main
+    cal_parmchg_read cal_parm_select aqu_1d_control swr_satexcess rls_routesoil)
 
-# -- Stage 1: permafrost_parms module -----------------------------------------
-add_library(pf_parms_lib STATIC
-    ${PROJECT_SOURCE_DIR}/src/permafrost_parms.f90
-)
-set_target_properties(pf_parms_lib PROPERTIES
-    Fortran_MODULE_DIRECTORY ${CMAKE_BINARY_DIR}
-)
-target_compile_options(pf_parms_lib PRIVATE
-    $<$<CONFIG:Release>:${pf_release_compile_flags}>
-    $<$<NOT:$<CONFIG:Release>>:-DPERMAFROST>
-)
-
-# -- Stage 2: patched hru_module ----------------------------------------------
-add_library(pf_hru_lib STATIC
-    ${PROJECT_SOURCE_DIR}/patched/hru_module.f90
-)
-set_target_properties(pf_hru_lib PROPERTIES
-    Fortran_MODULE_DIRECTORY ${CMAKE_BINARY_DIR}
-)
-target_compile_options(pf_hru_lib PRIVATE
-    $<$<CONFIG:Release>:${pf_release_compile_flags}>
-    $<$<NOT:$<CONFIG:Release>>:-DPERMAFROST>
-)
-add_dependencies(pf_hru_lib pf_parms_lib swatplus_default)
-# -- Stage 2b: pf physics OBJECT library --------------------------------------
-#
-# permafrost_heat.f90, permafrost_output.f90 and pf_parms_read.f90 all USE
-# vanilla SWAT+ modules (maximum_data_module, hydrograph_module, soil_module,
-# time_module, ...).  These .mod files are produced by swatplus_default, which
-# writes them to CMAKE_BINARY_DIR — the same directory searched by all targets.
-#
-# Making pf_physics_obj depend on swatplus_default guarantees every vanilla
-# .mod exists before any pf physics file is touched, without creating a
-# circular dependency (swatplus_default has no pf deps).
-#
-# OBJECT library (not STATIC): compiled .obj files are contributed directly
-# to swatplus_pf via $<TARGET_OBJECTS:pf_physics_obj>, and the .mod files
-# land in CMAKE_BINARY_DIR where Stage 3 patched sources find them.
-
-add_library(pf_physics_obj OBJECT
-    ${PROJECT_SOURCE_DIR}/src/pf_parms_read.f90
-    ${PROJECT_SOURCE_DIR}/src/permafrost_heat.f90
-    ${PROJECT_SOURCE_DIR}/src/permafrost_output.f90
-)
-set_target_properties(pf_physics_obj PROPERTIES
-    Fortran_MODULE_DIRECTORY ${CMAKE_BINARY_DIR}
-)
-target_compile_options(pf_physics_obj PRIVATE
-    $<$<CONFIG:Release>:${pf_release_compile_flags}>
-    $<$<NOT:$<CONFIG:Release>>:-DPERMAFROST>
-)
-target_include_directories(pf_physics_obj PRIVATE ${CMAKE_BINARY_DIR})
-
-# Wait for: all vanilla .mods (swatplus_default) + pf_parms + hru mods
-add_dependencies(pf_physics_obj swatplus_default pf_parms_lib pf_hru_lib)
-
-# -- Stage 3: swatplus_pf executable ------------------------------------------
-#
-# Sources: vanilla src/*.f90 (filtered) + patched replacements.
-# pf physics .obj files come from $<TARGET_OBJECTS:pf_physics_obj>.
-# By the time Stage 3 compiles:
-#   permafrost_heat.mod / permafrost_output.mod / pf_parms_read_mod.mod
-# all exist in CMAKE_BINARY_DIR — no race condition.
-
-file(GLOB sources_pf src/*.f90)
-
-# Remove files replaced by patched versions or compiled in earlier stages
-list(FILTER sources_pf EXCLUDE REGEX ".*/hru_module\\.f90$")
-list(FILTER sources_pf EXCLUDE REGEX ".*/proc_hru\\.f90$")
-list(FILTER sources_pf EXCLUDE REGEX ".*/hru_control\\.f90$")
-list(FILTER sources_pf EXCLUDE REGEX ".*/stmp_solt\\.f90$")
-list(FILTER sources_pf EXCLUDE REGEX ".*/swr_percmain\\.f90$")
-list(FILTER sources_pf EXCLUDE REGEX ".*/main\\.f90$")
-list(FILTER sources_pf EXCLUDE REGEX ".*/cal_parmchg_read\\.f90$")
-list(FILTER sources_pf EXCLUDE REGEX ".*/cal_parm_select\\.f90$")
+file(GLOB sources_pf ${PROJECT_SOURCE_DIR}/src/*.f90)
+foreach(f IN LISTS pf_patched)
+    list(FILTER sources_pf EXCLUDE REGEX ".*/${f}\\.f90$")
+    if(NOT EXISTS "${PROJECT_SOURCE_DIR}/patched/${f}.f90")
+        message(FATAL_ERROR "Missing patched/${f}.f90")
+    endif()
+    list(APPEND sources_pf ${PROJECT_SOURCE_DIR}/patched/${f}.f90)
+endforeach()
 list(FILTER sources_pf EXCLUDE REGEX ".*/permafrost_coupling_patches\\.f90$")
-# === NEW: exclude vanilla aqu_1d_control.f90 — replaced by patched version ===
-list(FILTER sources_pf EXCLUDE REGEX ".*/aqu_1d_control\\.f90$")
-# pf physics compiled as pf_physics_obj (Stage 2b)
-list(FILTER sources_pf EXCLUDE REGEX ".*/pf_parms_read\\.f90$")
-list(FILTER sources_pf EXCLUDE REGEX ".*/permafrost_heat\\.f90$")
-list(FILTER sources_pf EXCLUDE REGEX ".*/permafrost_output\\.f90$")
-# permafrost_parms and hru_module compiled as Stages 1 and 2
-list(FILTER sources_pf EXCLUDE REGEX ".*/permafrost_parms\\.f90$")
 
-# Add patched SWAT+ replacements
-list(APPEND sources_pf
-    ${PROJECT_SOURCE_DIR}/patched/proc_hru.f90
-    ${PROJECT_SOURCE_DIR}/patched/hru_control.f90
-    ${PROJECT_SOURCE_DIR}/patched/stmp_solt.f90
-    ${PROJECT_SOURCE_DIR}/patched/swr_percmain.f90
-    ${PROJECT_SOURCE_DIR}/patched/main.f90
-    ${PROJECT_SOURCE_DIR}/patched/cal_parmchg_read.f90
-    ${PROJECT_SOURCE_DIR}/patched/cal_parm_select.f90
-    # === NEW: patched aquifer control with permafrost gating ===
-    ${PROJECT_SOURCE_DIR}/patched/aqu_1d_control.f90
-)
+foreach(f permafrost_parms permafrost_heat permafrost_output pf_parms_read)
+    if(NOT EXISTS "${PROJECT_SOURCE_DIR}/src/${f}.f90")
+        message(FATAL_ERROR "Missing src/${f}.f90")
+    endif()
+endforeach()
 
-add_executable(swatplus_pf
-    ${sources_pf}
-    $<TARGET_OBJECTS:pf_physics_obj>
-)
+add_executable(swatplus_pf ${sources_pf})
+set_target_properties(swatplus_pf PROPERTIES
+    Fortran_MODULE_DIRECTORY ${CMAKE_BINARY_DIR}/mod_pf)
+
+# Defined in EVERY configuration, and visible to the dependency scanner.
+target_compile_definitions(swatplus_pf PRIVATE PERMAFROST)
 
 target_compile_options(swatplus_pf PRIVATE
     $<$<CONFIG:Release>:${pf_release_compile_flags}>
-    $<$<NOT:$<CONFIG:Release>>:-DPERMAFROST>
-)
-target_include_directories(swatplus_pf PRIVATE ${CMAKE_BINARY_DIR})
+    $<$<NOT:$<CONFIG:Release>>:${fchecks_list}>)
 
-# Stage 3 waits for Stage 2b (which already waited for default + 1 + 2)
-add_dependencies(swatplus_pf pf_physics_obj)
-target_link_libraries(swatplus_pf PRIVATE pf_parms_lib pf_hru_lib)
-
-# LTO requires the linker to also receive -flto
-if(CMAKE_BUILD_TYPE STREQUAL "Release" AND CMAKE_Fortran_COMPILER_ID MATCHES GNU
-   AND NOT WIN32)
-    target_link_options(swatplus_pf PRIVATE -flto)
+# Link-time optimisation through CMake's portable mechanism
+if(PF_LTO AND CMAKE_BUILD_TYPE STREQUAL "Release")
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT pf_ipo_ok OUTPUT pf_ipo_msg LANGUAGES Fortran)
+    if(pf_ipo_ok)
+        set_property(TARGET swatplus_pf PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+    else()
+        message(STATUS "LTO not supported here, building swatplus_pf without it")
+    endif()
 endif()
 
 # ==============================================================================
@@ -407,17 +317,18 @@ add_test(Ames_sub1 ${Python3_EXECUTABLE} ${spcheck} ctest
 # ==============================================================================
 # Build summary
 # ==============================================================================
-message("-- Verbose Makefile      ${CMAKE_VERBOSE_MAKEFILE}")
+get_target_property(pf_ipo swatplus_pf INTERPROCEDURAL_OPTIMIZATION)
 message("-- Detected OS ID:       ${os_id}")
 message("-- Build Type            ${CMAKE_BUILD_TYPE}")
 message("-- Compiler              ${CMAKE_Fortran_COMPILER} (${CMAKE_Fortran_COMPILER_ID} ${CMAKE_Fortran_COMPILER_VERSION})")
 message("-- FFLAGS (global)       ${CMAKE_Fortran_FLAGS}")
+message("--  checks (default exe; pf non-Release) ${fchecks}")
 message("--  RELEASE (default)    ${CMAKE_Fortran_FLAGS_RELEASE}")
 message("--  DEBUG                ${CMAKE_Fortran_FLAGS_DEBUG}")
 message("--  pf Release extras    ${pf_release_compile_flags}")
+message("--  pf definitions       PERMAFROST (all configurations)")
+message("--  pf LTO               ${pf_ipo}")
 message("-- Link_libraries        ${CURRENT_LINK_LIBS}")
 message("-- PROJECT_DIR           ${PROJECT_SOURCE_DIR}")
 message("-- BINARY_DIR            ${PROJECT_BINARY_DIR}")
-message("-- Default exe           swatplus_default")
-message("-- Permafrost exe        swatplus_pf  (Stage1: pf_parms_lib, Stage2: pf_hru_lib, Stage2b: pf_physics_obj OBJECT, Stage3: swatplus_pf)")
 message("-- SWAT version/tag      ${SWAT_VERSION}")
