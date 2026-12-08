@@ -142,11 +142,6 @@ for example `pf_lambda_t`, `pf_lambda_f`, `pf_kres`, `pf_boundary_res`,
 
 `ICE_mm` must be included as a storage term when closing the water balance.
 
-## Version history
-
-The current version is **6.0.11b** (December 2026). Changes of each version are
-described in `CHANGES_v6.0.*.md`.
-
 ## License
 
 The PF-module is a modified version of SWAT+ and is distributed under the
