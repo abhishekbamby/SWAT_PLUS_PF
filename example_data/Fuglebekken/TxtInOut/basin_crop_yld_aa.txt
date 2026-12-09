@@ -1,0 +1,2 @@
+ 1m_resolution             SWAT+ 2026-07-13        MODULAR Rev 2026.pf_v5_icestor                         
+       year      plant_no   plant_name       harv_area(ha)     yld(t)          yld(t/ha)      

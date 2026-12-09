@@ -1,0 +1,9 @@
+aqu_catunit.ele: written by SWAT+ editor v3.1.4 on 2026-04-14 14:58 for SWAT+ rev.61.0.2
+      id  name                   obj_typ  obj_typ_no      bsn_frac      sub_frac      reg_frac  
+       1  aqu11                      aqu           1       0.00518       0.00000       0.00000  
+       2  aqu12                      aqu           2       0.01392       0.00000       0.00000  
+       3  aqu21                      aqu           3       0.11489       0.00000       0.00000  
+       4  aqu22                      aqu           4       0.15015       0.00000       0.00000  
+       5  aqu31                      aqu           5       0.26201       0.00000       0.00000  
+       6  aqu32                      aqu           6       0.45385       0.00000       0.00000  
+       7  aqu_deep01                 aqu           7       1.00000       0.00000       0.00000  

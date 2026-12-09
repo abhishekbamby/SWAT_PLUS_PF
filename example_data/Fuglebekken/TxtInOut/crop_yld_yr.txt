@@ -1,0 +1,3 @@
+ 1m_resolution             SWAT+ 2026-07-13        MODULAR Rev 2026.pf_v5_icestor                         
+                                                                            --YIELD (kg/ha)--
+  jday   mon   day    yr    unit PLANTNM                         MASS          C           N           P

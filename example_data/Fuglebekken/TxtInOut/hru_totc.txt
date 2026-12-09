@@ -1,0 +1,4 @@
+ 1m_resolution             SWAT+ 2026-12-02        MODULAR Rev 2026.pf_v6.0.11                            
+ HRU_TOTC                  hru_totc.txt
+        jday          yr        unit    soil_tot_c   plant_tot_c     rsd_tot_c 
+          --          --          --          kg/ha         kg/ha         kg/ha

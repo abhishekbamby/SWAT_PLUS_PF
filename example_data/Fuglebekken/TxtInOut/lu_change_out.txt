@@ -1,0 +1,2 @@
+ 1m_resolution             SWAT+ 2026-12-02        MODULAR Rev 2026.pf_v6.0.11                            
+          hru       year         mon         day     operation   lu_before         lu_after

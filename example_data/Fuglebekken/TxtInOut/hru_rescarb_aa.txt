@@ -1,0 +1,3 @@
+ 1m_resolution             SWAT+ 2026-07-13        MODULAR Rev 2026.pf_v5_icestor                         
+        jday        mon        day         yr            unit              gis_id     name                plant_c    rsd_decay_c    harv_stov_c         emit_c
+                                                                                                          kg C/ha        kg C/ha        kg C/ha        kg C/ha
